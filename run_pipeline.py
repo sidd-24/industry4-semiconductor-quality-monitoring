@@ -15,11 +15,10 @@ from secom_qc import plots
 from secom_qc.data import download_secom, load_secom, time_split
 from secom_qc.evaluate import BUDGETS, bootstrap_ci, evaluate, expected_cost, recall_at_budget, threshold_for_budget
 from secom_qc.explain import implicated_sensor_ranking, top_sensors
-from secom_qc.models import AutoencoderDetector, ZScoreDetector, all_detectors
+from secom_qc.models import AutoencoderDetector, GradientBoostingDetector, ZScoreDetector, all_detectors
 from secom_qc.preprocess import SensorPreprocessor, select_sensors
-from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import average_precision_score, roc_auc_score
-from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.model_selection import RepeatedStratifiedKFold
 
 RESULTS = Path("results")
 
@@ -32,6 +31,22 @@ def parse_args():
     parser.add_argument("--sensors", type=int, default=40,
                         help="Number of sensors to monitor, chosen on training labels (default 40, picked on validation)")
     return parser.parse_args()
+
+
+def shuffled_cv_auc(X: pd.DataFrame, y: np.ndarray, k: int, repeats: int = 3) -> list[float]:
+    """
+    ROC-AUC of the supervised model in shuffled 5-fold cross-validation, one mean per repeat. Cleaning and
+    the choice of k sensors are learned inside every fold. Sensors chosen before calling this have already
+    seen the labels of the test folds, which makes the score look better than it is.
+    """
+    scores = []
+    for fit, held in RepeatedStratifiedKFold(n_splits=5, n_repeats=repeats, random_state=42).split(X, y):
+        prep = SensorPreprocessor().fit(X.iloc[fit], reference_mask=y[fit] == 0)
+        X_fit, X_held = prep.transform(X.iloc[fit]), prep.transform(X.iloc[held])
+        chosen = select_sensors(X_fit, y[fit], k)
+        model = GradientBoostingDetector().fit(X_fit[:, chosen], y[fit])
+        scores.append(roc_auc_score(y[held], model.score(X_held[:, chosen])))
+    return np.reshape(scores, (repeats, 5)).mean(axis=1).tolist()
 
 
 def main():
@@ -107,17 +122,13 @@ def main():
         top_sensors(explainer.sensor_contributions(unseen_X), features), unseen_y == 1
     )
 
-    # ─── How much a random split would have flattered the supervised model ────
-    # Same model, same sensors: shuffled 5-fold CV over all wafers vs the chronological test above.
-    all_X = np.vstack([X_train, X_val, X_test])
-    random_cv = cross_val_score(
-        HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_depth=3, l2_regularization=1.0,
-                                       class_weight="balanced", random_state=42),
-        all_X, y, cv=StratifiedKFold(5, shuffle=True, random_state=42), scoring="roc_auc",
-    )
+    # ─── How much a careless evaluation would have flattered the supervised model ────
+    leaky, clean = shuffled_cv_auc(X[features], y, len(features)), shuffled_cv_auc(X, y, args.sensors)
     split_comparison = {
-        "random_5fold_roc_auc": float(random_cv.mean()),
-        "chronological_test_roc_auc": metrics["Gradient Boosting (supervised)"]["roc_auc"],
+        "shuffled_cv_sensors_chosen_before_roc_auc": float(np.mean(leaky)),
+        "shuffled_cv_sensors_chosen_per_fold_roc_auc": float(np.mean(clean)),
+        "shuffled_cv_sensors_chosen_per_fold_repeats": clean,
+        "chronological_test_roc_auc": metrics[GradientBoostingDetector.name]["roc_auc"],
     }
 
     # ─── Save ──────────────────────────────────────────────────────────────────
@@ -143,7 +154,7 @@ def main():
 
     plots.pr_curves(test.y, test_scores, RESULTS / "01_precision_recall.png")
     plots.score_over_time(
-        ts, detectors[best].score(all_X), y, metrics[best]["threshold"],
+        ts, detectors[best].score(np.vstack([X_train, X_val, X_test])), y, metrics[best]["threshold"],
         (val.timestamp.iloc[0], test.timestamp.iloc[0]), best, RESULTS / "02_score_over_time.png",
     )
     plots.catch_rate_vs_budget(test.y, test_scores, RESULTS / "03_catch_rate_vs_budget.png")
@@ -158,8 +169,9 @@ def main():
         print(f"{name:<32}{roc:<22}{pr:<22}{m['recall']:>8.0%}{m['precision']:>11.0%}{m['cost_per_1000']:>11.0f}")
     base = summary["baseline_cost_per_1000"]
     print(f"\nBaselines: inspect nothing = {base['inspect_nothing']:.0f}, inspect everything = {base['inspect_everything']:.0f}")
-    print(f"Supervised ROC-AUC with a random split: {split_comparison['random_5fold_roc_auc']:.2f} "
-          f"vs chronological test: {split_comparison['chronological_test_roc_auc']:.2f}")
+    print(f"Supervised ROC-AUC, shuffled CV: {np.mean(leaky):.2f} with sensors chosen before the split, "
+          f"{np.mean(clean):.2f} with sensors chosen inside each fold; "
+          f"chronological test: {split_comparison['chronological_test_roc_auc']:.2f}")
     print(f"Selected unsupervised model (by validation PR-AUC): {best}")
     print(f"{int(flagged.sum())} test wafers flagged -> results/flagged_wafers_test.csv")
 

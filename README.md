@@ -4,7 +4,7 @@
 
 Early warning for failing products on a **real semiconductor production line**. Every wafer passes hundreds of process sensors before its final quality test. This project asks whether those sensor readings can flag likely failures in time, so the quality lab inspects the right wafers instead of a random sample. It also tells the process engineer which sensors to look at.
 
-> **Short answer:** partly. The best unsupervised model, PCA process monitoring, catches about **2× more failures than random inspection** at a 5–10% inspection budget. It also points to a small set of sensors that recur in failing wafers. The signal is weak, though, and the evaluation shows exactly how weak. Many published SECOM results look better only because they shuffle the data before splitting it (see [Why the split matters](#why-the-split-matters)).
+> **Short answer:** partly. The best unsupervised model, PCA process monitoring, finds **3 of 17 failing wafers** when the lab inspects 5–10% of them; random inspection would find one or two. It also points to a small set of sensors that recur in failing wafers. The signal is weak: with 17 failures, the 95% confidence interval of its ROC-AUC (0.44–0.74) still includes random guessing (0.50). The project also shows how easily an evaluation on this data looks better than it is (see [How an evaluation flatters the model](#how-an-evaluation-flatters-the-model)).
 
 ## Dataset
 
@@ -35,7 +35,7 @@ SECOM ──► chronological split ──► cleaning (fit on train) ──► 
 **Design choices:**
 - **Chronological split.** Models are trained on the oldest wafers and tested on the newest, as they would be in production.
 - **No leakage.** Every preprocessing step and the sensor selection are learned on training wafers only.
-- **Unsupervised detectors learn only "normal".** They see only passing wafers, so they can flag new fault types nobody has labelled yet.
+- **Unsupervised detectors learn only "normal".** They see only passing wafers, so they can flag new fault types nobody has labelled yet. The 40 sensors they watch were chosen with the training labels, though, so they aren't completely label-free.
 - **Thresholds come from an inspection budget, not the test set.** "The lab can check 10% of wafers" is applied to validation scores. The model used for alerts, PCA, was also chosen on validation.
 - **Confidence intervals throughout.** The test set has only 17 failing wafers, so every score comes with a bootstrap 95% confidence interval.
 - **Sequence models dropped.** An earlier synthetic version of this repo used a Transformer over sliding windows. Wafers are independent units rather than a continuous signal, so sequence models were dropped in favour of methods that fit the data.
@@ -65,16 +65,20 @@ Random guessing gives a ROC-AUC of 0.50 and a PR-AUC of 0.05, the test failure r
 
 **Cost view.** The costs are assumed, not measured: a missed failing wafer costs 100 units and an inspection costs 1. Under those assumptions, inspecting nothing costs 5,414 per 1,000 wafers and inspecting everything costs 1,000. Every model lands between the two. With a failure rate around 5% and such a lopsided cost ratio, full inspection still wins. The models pay off when inspection capacity is limited or expensive. Change the assumptions with `--cost-miss` and `--cost-inspect`.
 
-### Why the split matters
+### How an evaluation flatters the model
 
-The same supervised model, using the same sensors, scores differently depending on how the data is split:
+The same supervised model scores differently depending on how it is evaluated:
 
 | Evaluation | ROC-AUC |
 |---|---|
-| Random 5-fold cross-validation (wafers shuffled) | **0.76** |
-| Chronological test (train on the past, test on the future) | **0.65** |
+| Shuffled 5-fold cross-validation, 40 sensors chosen **before** the split | **0.74** |
+| Shuffled 5-fold cross-validation, sensors chosen **inside each fold** | **0.69** (0.66–0.72 over three shuffles) |
+| Chronological test (train on the past, test on the future) | **0.65** (95% CI 0.55–0.76) |
 
-Shuffling lets the model learn from wafers produced *after* the ones it is tested on. That includes the same process conditions, tool states and drifts. In a real fab that information doesn't exist yet when a prediction is needed. The chronological number is the one to expect in deployment.
+- **Choosing sensors too early** costs the most honesty. The choice uses the pass/fail labels, so wafers that are later used for testing have already influenced it. A test in this repo shows the effect on pure noise: sensors chosen beforehand seem to predict random labels.
+- **Shuffling** lets the model learn from wafers produced *after* the ones it is tested on, which isn't possible in a real fab. Here the gap to the chronological test (0.69 vs 0.65) is within the uncertainty of 17 failures.
+
+An earlier version of this README reported 0.76 for shuffled cross-validation and blamed shuffling alone. That comparison had chosen the sensors beforehand, so it mixed both effects.
 
 ### Plots
 
@@ -107,7 +111,7 @@ industry4-semiconductor-quality-monitoring/
 │   ├── evaluate.py        # Budget threshold, metrics, bootstrap CIs, cost
 │   ├── explain.py         # Top contributing sensors per wafer
 │   └── plots.py
-├── tests/test_pipeline.py # 16 tests on synthetic data (no download)
+├── tests/test_pipeline.py # 17 tests on synthetic data (no download)
 ├── results/               # Metrics, flagged wafers, plots (generated)
 └── .github/workflows/tests.yml
 ```
@@ -116,7 +120,7 @@ industry4-semiconductor-quality-monitoring/
 
 ```bash
 pip install -r requirements.txt
-python run_pipeline.py                      # ~20 s on a laptop CPU; downloads SECOM (~2 MB) on first run
+python run_pipeline.py                      # about a minute on a laptop CPU; downloads SECOM (~2 MB) on first run
 python run_pipeline.py --budget 0.05 --cost-miss 500 --cost-inspect 5 --sensors 40
 pytest -v
 ```

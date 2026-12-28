@@ -31,7 +31,13 @@
     "inspect_everything": 1000
   },
   "split_comparison": {
-    "random_5fold_roc_auc": 0.7579803147590328,
+    "shuffled_cv_sensors_chosen_before_roc_auc": 0.7444382255528171,
+    "shuffled_cv_sensors_chosen_per_fold_roc_auc": 0.6937672531571265,
+    "shuffled_cv_sensors_chosen_per_fold_repeats": [
+      0.7235291838929223,
+      0.6937873717910186,
+      0.6639852037874385
+    ],
     "chronological_test_roc_auc": 0.6537928302634185
   },
   "selected_unsupervised_model": "PCA (SPE)",
@@ -84,7 +90,7 @@
         "20%": 0.4117647058823529
       },
       "cost_per_1000": 4547.770700636943,
-      "threshold": 3.1839354991912847,
+      "threshold": 3.1839353561401373,
       "supervised": false
     },
     "Isolation Forest": {

@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from run_pipeline import shuffled_cv_auc
 from secom_qc.data import time_split
 from secom_qc.evaluate import evaluate, expected_cost, recall_at_budget, threshold_for_budget
 from secom_qc.explain import implicated_sensor_ranking, top_sensors
@@ -131,6 +132,15 @@ def test_evaluate_perfect_scores():
     m = evaluate(y, np.array([0.1, 0.2, 0.3, 0.9]), threshold=0.5)
     assert m["roc_auc"] == 1.0 and m["recall"] == 1.0 and m["precision"] == 1.0
     assert m["flagged_share"] == 0.25
+
+
+def test_shuffled_cv_finds_nothing_in_noise():
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame(rng.normal(size=(300, 150)), columns=[f"s{i}" for i in range(150)])
+    y = (rng.random(300) < 0.25).astype(int)                      # labels unrelated to the sensors
+    chosen_before = X.columns[select_sensors(X.to_numpy(), y, 10)]
+    clean, leaky = shuffled_cv_auc(X, y, 10, repeats=1)[0], shuffled_cv_auc(X[chosen_before], y, 10, repeats=1)[0]
+    assert clean < 0.6 < leaky                                    # choosing sensors on all labels invents a signal
 
 
 # ─── Explanations ──────────────────────────────────────────────────────────────
